@@ -38,6 +38,10 @@ export interface IndentChange {
 	offset: number;
 }
 
+/**
+ * A string to write, a numeric instruction (`context.location()` pushes the `location`
+ * instruction followed by the line and the column), or nested commands
+ */
 export type Command = string | number | Location | Command[];
 
 export interface PrintOptions {
