@@ -1,4 +1,4 @@
-/** @import { BaseNode, Command, Visitors } from './types.js' */
+/** @import { BaseNode, Command, Visitor, Visitors } from './types.js' */
 /** @import { Tokens } from './tokens.js' */
 
 export const margin = 0;
@@ -125,10 +125,24 @@ export class Context {
 
 		const tokens = this.#tokens;
 		const previous = tokens?.enter(node);
+		const universal = this.#visitors._;
 
-		if (this.#visitors._) {
-			// @ts-ignore
-			this.#visitors._(node, this, (node) => visitor(node, this));
+		if (universal) {
+			// instead of allocating a `(node) => visitor(node, this)` closure for every node,
+			// pass a shared function that reads the visitor and context of the innermost
+			// `_` call in progress (restored when it returns, so nesting works)
+			const previous_visitor = current_visitor;
+			const previous_context = current_context;
+			current_visitor = visitor;
+			current_context = this;
+
+			try {
+				// @ts-ignore
+				universal(node, this, visit_current);
+			} finally {
+				current_visitor = previous_visitor;
+				current_context = previous_context;
+			}
 		} else {
 			// @ts-ignore
 			visitor(node, this);
@@ -148,6 +162,19 @@ export class Context {
 	new() {
 		return new Context(this.#visitors, [], this.#tokens);
 	}
+}
+
+/** @type {Visitor<BaseNode> | null} */
+let current_visitor = null;
+
+/** @type {Context | null} */
+let current_context = null;
+
+/** @param {any} node */
+function visit_current(node) {
+	const visitor = /** @type {Visitor<BaseNode>} */ (current_visitor);
+	// @ts-ignore
+	visitor(node, current_context);
 }
 
 /**
