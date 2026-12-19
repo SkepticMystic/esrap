@@ -506,8 +506,10 @@ export default (options = {}) => {
 			const next = i === nodes.length - 1 ? until : nodes[i + 1]?.loc?.start || null;
 			flush_trailing_comments(child_context, child?.loc?.end || null, next);
 
-			length += child_context.measure() + 1;
 			multiline ||= child_context.multiline;
+			// the length only decides whether the sequence goes multiline (> 60),
+			// so stop measuring (which walks the child's whole output) once it's known
+			if (!multiline && length <= 60) length += child_context.measure() + 1;
 
 			return child_context;
 		});
@@ -1094,7 +1096,7 @@ export default (options = {}) => {
 				// precede `loc.start`) or were printed already and `loc.start` is
 				// one of them (Acorn ranges a class from decorators written before
 				// its `export`; typescript-estree from `class`, which then starts here)
-				if (has_preceding_decorator(node) === printed_decorators.has(node)) {
+				if (has_preceding_decorator(node) === (node === undecorated)) {
 					context.location(node.loc.start.line, node.loc.start.column);
 				}
 			}
@@ -2810,7 +2812,7 @@ function is_decorator_expression(node) {
  * @param {TSESTree.Node & { decorators: TSESTree.Decorator[] | undefined }} node
  */
 function block_decorators(context, node) {
-	if (!node.decorators || printed_decorators.has(node)) return;
+	if (!node.decorators || node === undecorated) return;
 
 	for (const decorator of node.decorators) {
 		context.visit(decorator);
@@ -2840,10 +2842,10 @@ function inline_decorators(context, node) {
 }
 
 /**
- * Declarations whose decorators an export visitor has already printed
- * @type {WeakSet<TSESTree.Node>}
+ * The declaration an export visitor is printing, whose decorators it has already printed
+ * @type {TSESTree.Node | null}
  */
-const printed_decorators = new WeakSet();
+let undecorated = null;
 
 /**
  * Visit an exported declaration minus its decorators, which have already been printed
@@ -2852,9 +2854,13 @@ const printed_decorators = new WeakSet();
  */
 function visit_without_decorators(context, node) {
 	if ('decorators' in node && node.decorators && node.decorators.length > 0) {
-		printed_decorators.add(node);
-		context.visit(node);
-		printed_decorators.delete(node);
+		const previous = undecorated;
+		undecorated = node;
+		try {
+			context.visit(node);
+		} finally {
+			undecorated = previous;
+		}
 	} else {
 		context.visit(node);
 	}
@@ -3140,9 +3146,10 @@ function handle_var_declaration(node, context, no_in = false) {
 		handle_var_declarator(d, child_context, no_in);
 	}
 
-	const length = child_context.measure() + 2 * (node.declarations.length - 1);
-
-	const multiline = child_context.multiline || (node.declarations.length > 1 && length > 50);
+	const multiline =
+		child_context.multiline ||
+		(node.declarations.length > 1 &&
+			child_context.measure() + 2 * (node.declarations.length - 1) > 50);
 
 	if (multiline) {
 		context.multiline = true;

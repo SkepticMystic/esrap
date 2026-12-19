@@ -1,6 +1,6 @@
-/** @import { BaseNode, Command, Location, Visitors, PrintOptions } from './types.js' */
+/** @import { BaseNode, Command, Visitors, PrintOptions } from './types.js' */
 import { encode } from '@jridgewell/sourcemap-codec';
-import { Context, dedent, indent, margin, newline, space } from './context.js';
+import { Context, dedent, indent, location, margin, newline, space } from './context.js';
 import { Tokens } from './tokens.js';
 
 /** @type {(str: string) => string} str */
@@ -78,15 +78,15 @@ export function print(node, visitors, opts = {}) {
 	function append(str) {
 		code += str;
 
-		for (let i = 0; i < str.length; i += 1) {
-			if (str[i] === '\n') {
-				mappings.push(current_line);
-				current_line = [];
-				current_column = 0;
-			} else {
-				current_column += 1;
-			}
+		let last = -1;
+
+		for (let i = str.indexOf('\n'); i !== -1; i = str.indexOf('\n', i + 1)) {
+			mappings.push(current_line);
+			current_line = [];
+			last = i;
 		}
+
+		current_column = last === -1 ? current_column + str.length : str.length - last - 1;
 	}
 
 	let current_newline = '\n';
@@ -96,89 +96,94 @@ export function print(node, visitors, opts = {}) {
 	let needs_margin = false;
 	let needs_space = false;
 
-	/** @type {Location[]} */
+	/** pending locations, as flat `line, column` pairs @type {number[]} */
 	const pending_locations = [];
 
-	/** @param {Location} location */
-	function add_location(location) {
+	/**
+	 * @param {number} line
+	 * @param {number} column
+	 */
+	function add_segment(line, column) {
 		const prev = current_line[current_line.length - 1];
+		line -= 1;
 
-		/** @type {Segment} */
-		const segment = [
-			current_column,
-			0, // source index is always zero
-			location.line - 1,
-			location.column
-		];
+		if (!prev || prev[0] !== current_column || prev[2] !== line || prev[3] !== column) {
+			current_line.push([
+				current_column,
+				0, // source index is always zero
+				line,
+				column
+			]);
+		}
+	}
 
-		if (!prev || prev[0] !== segment[0] || prev[2] !== segment[2] || prev[3] !== segment[3]) {
-			current_line.push(segment);
+	/**
+	 * @param {number} line
+	 * @param {number} column
+	 */
+	function add_location(line, column) {
+		// Locations must not flush whitespace, but should follow it if more text is written.
+		if (needs_newline || needs_space) {
+			pending_locations.push(line, column);
+		} else {
+			add_segment(line, column);
 		}
 	}
 
 	function flush_locations() {
 		if (pending_locations.length === 0) return;
 
-		for (const location of pending_locations) {
-			add_location(location);
+		for (let i = 0; i < pending_locations.length; i += 2) {
+			add_segment(pending_locations[i], pending_locations[i + 1]);
 		}
 
 		pending_locations.length = 0;
 	}
 
-	/** @param {Command} command */
-	function run(command) {
-		if (Array.isArray(command)) {
-			for (let i = 0; i < command.length; i += 1) {
-				run(command[i]);
-			}
-			return;
-		}
+	/** @param {Command[]} commands */
+	function run(commands) {
+		for (let i = 0; i < commands.length; i += 1) {
+			const command = commands[i];
 
-		if (typeof command === 'number') {
-			if (command === newline) {
-				needs_newline = true;
-			} else if (command === margin) {
-				needs_margin = true;
-			} else if (command === space) {
-				needs_space = true;
-			} else if (command === indent) {
-				current_newline += indent_str;
-			} else if (command === dedent) {
-				// `slice(0, -0)` would return an empty string, dropping the newline
-				current_newline = current_newline.slice(0, current_newline.length - indent_str.length);
-			}
+			if (typeof command === 'string') {
+				if (needs_newline) {
+					append(needs_margin ? '\n' + current_newline : current_newline);
+				} else if (needs_space) {
+					append(' ');
+				}
 
-			return;
-		}
+				needs_margin = needs_newline = needs_space = false;
 
-		if (typeof command === 'string') {
-			if (needs_newline) {
-				append(needs_margin ? '\n' + current_newline : current_newline);
-			} else if (needs_space) {
-				append(' ');
-			}
-
-			needs_margin = needs_newline = needs_space = false;
-
-			flush_locations();
-			append(command);
-			return;
-		}
-
-		if (command.type === 'Location') {
-			// Locations must not flush whitespace, but should follow it if more text is written.
-			if (needs_newline || needs_space) {
-				pending_locations.push(command);
-			} else {
-				add_location(command);
+				flush_locations();
+				append(command);
+			} else if (typeof command === 'number') {
+				if (command === location) {
+					// a location is stored inline as `location, line, column`
+					const line = /** @type {number} */ (commands[++i]);
+					const column = /** @type {number} */ (commands[++i]);
+					add_location(line, column);
+				} else if (command === newline) {
+					needs_newline = true;
+				} else if (command === margin) {
+					needs_margin = true;
+				} else if (command === space) {
+					needs_space = true;
+				} else if (command === indent) {
+					current_newline += indent_str;
+				} else if (command === dedent) {
+					// `slice(0, -0)` would return an empty string, dropping the newline
+					current_newline = current_newline.slice(0, current_newline.length - indent_str.length);
+				}
+			} else if (Array.isArray(command)) {
+				run(command);
+			} else if (command.type === 'Location') {
+				// `context.location()` no longer creates these, but a `Command[]` given to `new Context()` might have them
+				add_location(command.line, command.column);
 			}
 		}
 	}
 
-	for (let i = 0; i < commands.length; i += 1) {
-		run(commands[i]);
-	}
+	run(commands);
 
 	// Preserve trailing mappings without emitting trailing whitespace.
 	flush_locations();
