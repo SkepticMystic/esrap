@@ -78,15 +78,15 @@ export function print(node, visitors, opts = {}) {
 	function append(str) {
 		code += str;
 
-		for (let i = 0; i < str.length; i += 1) {
-			if (str[i] === '\n') {
-				mappings.push(current_line);
-				current_line = [];
-				current_column = 0;
-			} else {
-				current_column += 1;
-			}
+		let last = -1;
+
+		for (let i = str.indexOf('\n'); i !== -1; i = str.indexOf('\n', i + 1)) {
+			mappings.push(current_line);
+			current_line = [];
+			last = i;
 		}
+
+		current_column = last === -1 ? current_column + str.length : str.length - last - 1;
 	}
 
 	let current_newline = '\n';
