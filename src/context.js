@@ -6,6 +6,8 @@ export const newline = 1;
 export const indent = 2;
 export const dedent = 3;
 export const space = 4;
+/** followed by two more commands: the line and the column */
+export const location = 5;
 
 export class Context {
 	#visitors;
@@ -100,7 +102,7 @@ export class Context {
 	 * @param {number} column
 	 */
 	location(line, column) {
-		this.#commands.push({ type: 'Location', line, column });
+		this.#commands.push(location, line, column);
 	}
 
 	/**
